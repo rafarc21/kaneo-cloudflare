@@ -190,12 +190,18 @@ type DatabaseInstance = ReturnType<typeof drizzle<typeof schema>>;
 
 let pool: Pool | undefined;
 let dbInstance: DatabaseInstance | undefined;
+let connectionStringOverride: string | undefined;
+
+/** The Worker entry injects the Hyperdrive connection string per request. */
+export function setDatabaseConnectionStringOverride(value: string): void {
+  connectionStringOverride = value;
+}
 
 export function getDatabasePool(): Pool {
   if (!pool) {
     const config = resolveDatabaseConfig();
     pool = new Pool({
-      connectionString: config.connectionString,
+      connectionString: connectionStringOverride ?? config.connectionString,
       // Fail fast when Railway's internal network is slow rather than hanging
       // indefinitely and blocking every API request.
       connectionTimeoutMillis: 5_000,
@@ -215,6 +221,20 @@ export function getDatabase(): DatabaseInstance {
   }
 
   return dbInstance;
+}
+
+/**
+ * Closes the pooled sockets and forgets the singleton. workerd rejects I/O on
+ * a socket opened during a different request, so the Worker drains the pool
+ * after each request and lets Hyperdrive pool the real connections upstream.
+ */
+export async function resetDatabasePool(): Promise<void> {
+  const current = pool;
+  pool = undefined;
+  dbInstance = undefined;
+  if (current) {
+    await current.end().catch(() => {});
+  }
 }
 
 const db = new Proxy({} as DatabaseInstance, {
